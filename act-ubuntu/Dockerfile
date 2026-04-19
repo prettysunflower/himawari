@@ -1,5 +1,5 @@
 # Building sops as age post-quantum support was not yet released on the stable version
-FROM golang:1.25-alpine AS sops-builder
+FROM golang:1.26-alpine AS sops-builder
 
 WORKDIR /root
 
@@ -16,7 +16,7 @@ FROM docker.io/gitea/runner-images:ubuntu-latest
 
 RUN curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.33/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
 RUN chmod 644 /etc/apt/keyrings/kubernetes-apt-keyring.gpg
-RUN echo 'deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.33/deb/ /' | tee /etc/apt/sources.list.d/kubernetes.list
+RUN echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.35/deb/ /" | tee /etc/apt/sources.list.d/kubernetes.list
 RUN chmod 644 /etc/apt/sources.list.d/kubernetes.list
 RUN apt-get update
 RUN apt install -y kubectl fd-find php-cli unzip
@@ -31,9 +31,9 @@ RUN rustup toolchain install nightly
 # Add DNSControl and SOPS (infra)
 
 COPY --from=sops-builder /root/sops/sops /usr/bin/sops
-RUN curl -LO https://github.com/StackExchange/dnscontrol/releases/download/v4.27.1/dnscontrol-4.27.1.amd64.deb
-RUN apt install -y ./dnscontrol-4.27.1.amd64.deb
-RUN rm ./dnscontrol-4.27.1.amd64.deb
+RUN curl -LO https://github.com/StackExchange/dnscontrol/releases/download/v4.36.1/dnscontrol-4.36.1.amd64.deb
+RUN apt install -y ./dnscontrol-4.36.1.amd64.deb
+RUN rm ./dnscontrol-4.36.1.amd64.deb
 
 # Add composer
 # https://getcomposer.org/doc/faqs/how-to-install-composer-programmatically.md
