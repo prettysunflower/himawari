@@ -1,12 +1,17 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"regexp"
+	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -24,9 +29,19 @@ type HpoiFigure struct {
 	Scale        string
 	Size         string
 	MainImageURL string
+	LastEvent    string
 }
 
-var hpoiRegex = regexp.MustCompile(`https?://www\.hpoi\.net/hobby/\d+`)
+type currencyCache struct {
+	data       map[string]interface{}
+	expiration time.Time
+}
+
+var (
+	hpoiRegex      = regexp.MustCompile(`https?://www\.hpoi\.net/hobby/\d+`)
+	cacheMutex     sync.RWMutex
+	cachedCurrency *currencyCache
+)
 
 func main() {
 	session, err := discordgo.New("Bot " + os.Getenv("DISCORD_TOKEN"))
@@ -89,6 +104,11 @@ func processHPOI(hpoiURL string) (HpoiFigure, error) {
 	htmlPage.Find(".isotope-img > img").Each(func(i int, s *goquery.Selection) {
 		figure.MainImageURL, _ = s.Attr("src")
 	})
+	s := htmlPage.Find(".hpoi-process-box .swiper-slide").First()
+	if s.End() != nil {
+		figure.LastEvent = strings.TrimSpace(s.Text())
+		fmt.Println(strings.TrimSpace(s.Text()))
+	}
 
 	defer func(Body io.ReadCloser) {
 		err := Body.Close()
@@ -98,6 +118,50 @@ func processHPOI(hpoiURL string) (HpoiFigure, error) {
 	}(hpoiPage.Body)
 
 	return figure, nil
+}
+
+func getCurrencyFromRatesExchangeAPI() (map[string]interface{}, error) {
+	cacheMutex.RLock()
+	if cachedCurrency != nil && time.Now().Before(cachedCurrency.expiration) {
+		data := cachedCurrency.data
+		cacheMutex.RUnlock()
+		return data, nil
+	}
+	cacheMutex.RUnlock()
+
+	baseURL := "https://api.ratesexchange.eu/client/latest"
+	params := url.Values{}
+	params.Add("apikey", os.Getenv("RATES_EXCHANGE_APIKEY"))
+	params.Add("base_currency", "cad")
+	params.Add("currencies", "usd,jpy,cny")
+
+	fullURL := baseURL + "?" + params.Encode()
+
+	resp, err := http.Get(fullURL)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	var result map[string]interface{}
+	err = json.Unmarshal(body, &result)
+	if err != nil {
+		return nil, err
+	}
+
+	cacheMutex.Lock()
+	cachedCurrency = &currencyCache{
+		data:       result,
+		expiration: time.Now().Add(24 * time.Hour),
+	}
+	cacheMutex.Unlock()
+
+	return result, nil
 }
 
 func messageReceived(s *discordgo.Session, m *discordgo.MessageCreate) {
@@ -126,6 +190,35 @@ func messageReceived(s *discordgo.Session, m *discordgo.MessageCreate) {
 				})
 			}
 			if figure.Price != "" {
+				if before, ok := strings.CutSuffix(figure.Price, "人民币"); ok {
+					priceNumberString := before
+					priceNumber, err := strconv.Atoi(strings.ReplaceAll(priceNumberString, ",", ""))
+					if err != nil {
+						fmt.Println(err)
+						continue
+					}
+					currencyData, err := getCurrencyFromRatesExchangeAPI()
+					if err != nil {
+						fmt.Println(err)
+						continue
+					}
+					cadPrice := (1 / currencyData["rates"].(map[string]any)["CNY"].(float64)) * float64(priceNumber)
+					figure.Price = priceNumberString + " CNY / " + fmt.Sprintf("%.2f CAD", cadPrice)
+				} else if before, ok := strings.CutSuffix(strings.Split(figure.Price, " ")[0], "日元"); ok {
+					priceNumberString := before
+					priceNumber, err := strconv.Atoi(strings.ReplaceAll(priceNumberString, ",", ""))
+					if err != nil {
+						fmt.Println(err)
+						continue
+					}
+					currencyData, err := getCurrencyFromRatesExchangeAPI()
+					if err != nil {
+						fmt.Println(err)
+						continue
+					}
+					cadPrice := (1 / currencyData["rates"].(map[string]any)["JPY"].(float64)) * float64(priceNumber)
+					figure.Price = priceNumberString + " JPY / " + fmt.Sprintf("%.2f CAD", cadPrice)
+				}
 				embeddedFields = append(embeddedFields, &discordgo.MessageEmbedField{
 					Name:   "Price",
 					Value:  figure.Price,
@@ -158,7 +251,7 @@ func messageReceived(s *discordgo.Session, m *discordgo.MessageCreate) {
 
 			if figure.MainImageURL != "" {
 				embedImage = discordgo.MessageEmbedImage{
-					URL: figure.MainImageURL,
+					URL: strings.Split(figure.MainImageURL, "?")[0],
 				}
 			}
 
